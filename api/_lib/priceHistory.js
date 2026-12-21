@@ -1,6 +1,7 @@
 // بيانات يومية للذهب + مؤشرات فنية مشتقة منها.
 // مهم: هذه الوحدة لا تصف أي بيانات مشتقة على أنها 1H/4H ما لم تكن لدينا بيانات intraday حقيقية.
 
+import { forecastBand } from "./forecastBand.js";
 import { sma, rsi, macd, bollinger } from "./indicators.js";
 import {
   historicalVolatility,
@@ -570,6 +571,7 @@ export async function getTechnicalSnapshot() {
     distanceFromSma50Pct,
 
     historicalVolatility: hv,
+    empiricalBand: forecastBand(series),
     recentVolatility20d: hv20,
 
     expectedMove7d:

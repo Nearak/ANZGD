@@ -762,6 +762,7 @@ footer { text-align: center; margin-top: 30px; font-size: 11.5px; color: var(--t
       <svg id="gauge" viewBox="0 0 220 130" width="180" height="106"></svg>
     </div>
     <p class="summary" id="resSummary"></p>
+    <section id="forecastEvidence" class="auto-sub" hidden></section>
     <div class="current-situation" id="resCurrentSituation" style="display:none;"></div>
     <div class="current-situation" id="resDailyOutlook" style="display:none; background:var(--panel); border-color:var(--gold-dim);"></div>
 
@@ -1311,7 +1312,10 @@ function renderSources(sources) {
   const { price, cotRows, headlines, calendar, technical, treasuryYield, dxy, dataQuality } = sources;
   let html = "";
   html += `<div class="src-line"><b>${currentLang==="ar"?"السعر المستخدم:":"Price Used:"}</b> ${price ? escapeHtml(price.price) + " $ (" + (currentLang==="ar"?"تحديث:":"Updated:") + " " + escapeHtml(price.updatedAtReadable) + ")" : (currentLang==="ar"?"تعذر الجلب":"Failed to fetch")}</div>`;
-  html += `<div class="src-line"><b>COT:</b> ${cotRows ? cotRows.length : 0} ${currentLang==="ar"?"صفوف":"rows"}</div>`;
+  const cot = sources.cotSnapshot;
+  const ar = currentLang === "ar";
+  const count = n => Number.isFinite(n) ? n.toLocaleString(ar ? "ar" : "en") : (ar ? "غير متاح" : "Unavailable");
+  html += `<div class="src-line"><b>COT · COMEX 088691:</b> ${escapeHtml(cot?.reportDate?.slice(0, 10) || "—")} · ${ar ? "صافي مراكز غير التجاريين" : "Non-commercial net"}: ${count(cot?.net)} · ${ar ? "التغير عن التقرير السابق" : "Change since prior report"}: ${count(cot?.weeklyNetChange)}</div>`;
   html += `<div class="src-line"><b>${currentLang==="ar"?"الأخبار:":"News:"}</b> ${headlines ? headlines.length : 0} ${currentLang==="ar"?"عنوان":"headlines"}</div>`;
   html += `<div class="src-line"><b>${currentLang==="ar"?"التقويم:":"Calendar:"}</b> ${calendar ? calendar.length : 0} ${currentLang==="ar"?"حدث":"events"}</div>`;
   if (technical) {
@@ -1493,7 +1497,7 @@ async function autoAnalyze() {
       date: new Date().toLocaleDateString(currentLang === "ar" ? "ar-EG" : "en-US", { year: "numeric", month: "short", day: "numeric" }),
       analysis_price: data._sources?.price?.price ?? null,
       data_quality_score: data._sources?.dataQuality?.score ?? parsed.data_quality_score ?? null,
-      ...parsed, outcome: null
+      ...parsed, empiricalBand: data._sources?.technical?.empiricalBand, outcome: null
     };
     showResult(entry, data._sources);
     status.textContent = currentLang === "ar" ? "اكتمل التحليل. النتيجة أدناه." : "Analysis complete. Results are below.";
@@ -1693,6 +1697,25 @@ function showResult(r, sources) {
   trendEl.style.color = dirColor(r.trend);
   document.getElementById("resConf").textContent = t("confLabel") + " " + r.confidence + "%";
   document.getElementById("resSummary").textContent = r.summary;
+  const evidence = document.getElementById("forecastEvidence");
+  const band = r.empiricalBand ?? sources?.technical?.empiricalBand;
+  evidence.replaceChildren();
+  evidence.hidden = !band;
+  if (band) {
+    const arabic = currentLang === "ar";
+    const heading = document.createElement("strong");
+    heading.textContent = arabic ? "نطاق الذهب بعد 7 قراءات يومية" : "Gold range after 7 daily observations";
+    const range = document.createElement("p");
+    const money = new Intl.NumberFormat(arabic ? "ar" : "en", {style:"currency", currency:"USD", maximumFractionDigits:2});
+    range.textContent = arabic
+      ? `من ${money.format(band.lower)} إلى ${money.format(band.upper)}، انطلاقاً من آخر متوسط يومي ${money.format(band.reference)}.`
+      : `${money.format(band.lower)} to ${money.format(band.upper)}, from the latest daily average of ${money.format(band.reference)}.`;
+    const detail = document.createElement("p");
+    detail.textContent = arabic
+      ? "عرض النطاق مبني على المئين 80 لحجم التحركات التاريخية. " + (band.tested ? `في الاختبار التاريخي وقع المتوسط اليومي النهائي داخل النطاق في ${band.covered} من ${band.tested} فترات منفصلة. العينة محدودة.` : "البيانات غير كافية لتقييم التغطية تاريخياً.")
+      : "Width uses the 80th percentile of historical absolute log moves. " + (band.tested ? `The ending daily average landed inside the band in ${band.covered} of ${band.tested} non-overlapping historical periods. Sample size is limited.` : "Insufficient history to evaluate coverage.");
+    evidence.append(heading, range, detail);
+  }
   document.getElementById("resCot").textContent = r.cot_reading || "";
   document.getElementById("resNews").textContent = r.news_reading || "";
   document.getElementById("resCalendar").textContent = r.calendar_reading || "";

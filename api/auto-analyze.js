@@ -61,7 +61,7 @@ async function fetchGoldPrice() {
 async function fetchCotRows() {
   try {
     const where = encodeURIComponent(
-      "upper(market_and_exchange_names) like '%GOLD%'"
+      "cftc_contract_market_code = '088691'"
     );
 
     const order = encodeURIComponent(
@@ -87,8 +87,7 @@ async function fetchCotRows() {
 }
 
 function cotNum(row, key) {
-  const n = Number(row?.[key]);
-  return Number.isFinite(n) ? n : null;
+  return safeNumber(row?.[key]);
 }
 
 function deriveCotSnapshot(rows) {
