@@ -5,7 +5,11 @@
 
 import { verifyActiveUser } from "./_lib/auth.js";
 import { getTechnicalSnapshot } from "./_lib/priceHistory.js";
-import { checkAndIncrementUsage } from "./_lib/rateLimit.js";
+import {
+  checkAndIncrementUsage,
+  getUsageStatus,
+  releaseUsage,
+} from "./_lib/rateLimit.js";
 
 const HEADERS = {
   "User-Agent": "Mozilla/5.0 (compatible; GoldCotDesk/2.1)",
@@ -1486,17 +1490,10 @@ export default async function handler(
       });
   }
 
-  const apiKey =
-    process.env.GEMINI_API_KEY;
-
-  if (!apiKey) {
-    return res
-      .status(500)
-      .json({
-        error:
-          "GEMINI_API_KEY not set on server.",
-      });
-  }
+  res.setHeader(
+    "Cache-Control",
+    "no-store"
+  );
 
   const auth =
     await verifyActiveUser(req);
@@ -1510,21 +1507,30 @@ export default async function handler(
       });
   }
 
-  const usage =
-    await checkAndIncrementUsage(
-      auth.userId
-    );
+  if (req.method === "GET") {
+    try {
+      const currentUsage =
+        await getUsageStatus(
+          auth.userId
+        );
 
-  if (!usage.allowed) {
-    return res
-      .status(429)
-      .json({
-        error:
-          `Daily limit reached (${usage.limit} analyses).`,
+      return res
+        .status(200)
+        .json({
+          _usage:
+            currentUsage,
+        });
+    } catch (error) {
+      return res
+        .status(503)
+        .json({
+          code:
+            "USAGE_UNAVAILABLE",
 
-        _usage:
-          usage,
-      });
+          error:
+            "تعذر التحقق من الحد اليومي حالياً.",
+        });
+    }
   }
 
   const lang =
@@ -1536,6 +1542,115 @@ export default async function handler(
 
   const ar =
     lang === "ar";
+
+  const apiKey =
+    process.env.GEMINI_API_KEY;
+
+  if (!apiKey) {
+    return res
+      .status(500)
+      .json({
+        code:
+          "AI_NOT_CONFIGURED",
+
+        error:
+          ar
+            ? "خدمة التحليل غير مضبوطة على الخادم."
+            : "The analysis service is not configured on the server.",
+      });
+  }
+
+  let usage;
+
+  try {
+    usage =
+      await checkAndIncrementUsage(
+        auth.userId
+      );
+  } catch (error) {
+    return res
+      .status(503)
+      .json({
+        code:
+          "USAGE_UNAVAILABLE",
+
+        error:
+          ar
+            ? "تعذر حجز محاولة التحليل حالياً. حاول بعد قليل."
+            : "Could not reserve an analysis attempt. Please try again shortly.",
+      });
+  }
+
+  if (!usage.allowed) {
+    return res
+      .status(429)
+      .json({
+        code:
+          "DAILY_LIMIT_REACHED",
+
+        error:
+          ar
+            ? `وصلت للحد اليومي (${usage.limit} تحليلات).`
+            : `Daily limit reached (${usage.limit} analyses).`,
+
+        _usage:
+          usage,
+      });
+  }
+
+  let reservationActive = true;
+
+  async function refundReservedUsage() {
+    if (!reservationActive) {
+      return usage;
+    }
+
+    reservationActive = false;
+
+    try {
+      const released =
+        await releaseUsage(
+          auth.userId
+        );
+
+      return {
+        ...usage,
+        allowed: true,
+        used: released.used,
+        resetsAt:
+          released.resetsAt,
+        refunded: true,
+      };
+    } catch (error) {
+      console.error(
+        "[auto-analyze] Failed to refund usage reservation:",
+        error?.message || error
+      );
+
+      return usage;
+    }
+  }
+
+  async function failAnalysis(
+    status,
+    code,
+    message,
+    extra = {}
+  ) {
+    const updatedUsage =
+      await refundReservedUsage();
+
+    return res
+      .status(status)
+      .json({
+        code,
+        error: message,
+        retryable: true,
+        ...extra,
+        _usage:
+          updatedUsage,
+      });
+  }
 
   try {
     const [
@@ -1593,6 +1708,7 @@ export default async function handler(
       });
 
     const model =
+      process.env.GEMINI_MODEL ||
       "gemini-2.5-flash";
 
     const url =
@@ -1664,24 +1780,67 @@ export default async function handler(
         }
       );
 
-    const geminiData =
-      await response.json();
+    const rawGeminiResponse =
+      await response.text();
+
+    let geminiData = {};
+
+    try {
+      geminiData =
+        rawGeminiResponse
+          ? JSON.parse(
+              rawGeminiResponse
+            )
+          : {};
+    } catch {
+      geminiData = {};
+    }
 
     if (!response.ok) {
-      return res
-        .status(
-          response.status
-        )
-        .json({
-          error:
-            geminiData
-              ?.error
-              ?.message ||
-            "Error connecting to Gemini API.",
+      const upstreamMessage =
+        geminiData
+          ?.error
+          ?.message ||
+        rawGeminiResponse ||
+        "Gemini request failed.";
 
-          _usage:
-            usage,
-        });
+      const rateLimited =
+        response.status === 429;
+
+      console.error(
+        "[auto-analyze] Gemini request failed:",
+        response.status,
+        upstreamMessage
+      );
+
+      if (rateLimited) {
+        res.setHeader(
+          "Retry-After",
+          "60"
+        );
+      }
+
+      return failAnalysis(
+        rateLimited ? 503 : 502,
+        rateLimited
+          ? "AI_RATE_LIMITED"
+          : "AI_REQUEST_FAILED",
+        rateLimited
+          ? (
+              ar
+                ? "خدمة الذكاء الاصطناعي مزدحمة حالياً. لم تُحتسب المحاولة؛ حاول بعد دقيقة."
+                : "The AI service is temporarily busy. This attempt was not counted; try again in a minute."
+            )
+          : (
+              ar
+                ? "تعذر الاتصال بخدمة التحليل. لم تُحتسب المحاولة."
+                : "Could not reach the analysis service. This attempt was not counted."
+            ),
+        {
+          upstreamStatus:
+            response.status,
+        }
+      );
     }
 
     const candidate =
@@ -1731,21 +1890,20 @@ export default async function handler(
     };
 
     if (!text) {
-      return res
-        .status(502)
-        .json({
-          error:
-            `Gemini returned no text (finishReason: ${
-              finishReason ||
-              "unknown"
-            }).`,
-
+      return failAnalysis(
+        502,
+        "AI_EMPTY_RESPONSE",
+        ar
+          ? "لم تُرجع خدمة التحليل نتيجة صالحة. لم تُحتسب المحاولة."
+          : "The analysis service returned no usable result. This attempt was not counted.",
+        {
+          finishReason:
+            finishReason ||
+            "unknown",
           _sources:
             sources,
-
-          _usage:
-            usage,
-        });
+        }
+      );
     }
 
     const parsed =
@@ -1754,6 +1912,9 @@ export default async function handler(
       );
 
     if (!parsed) {
+      const refundedUsage =
+        await refundReservedUsage();
+
       return res
         .status(200)
         .json({
@@ -1928,7 +2089,7 @@ export default async function handler(
             sources,
 
           _usage:
-            usage,
+            refundedUsage,
 
           _grounding:
             grounding,
@@ -1950,6 +2111,8 @@ export default async function handler(
           lang,
         }
       );
+
+    reservationActive = false;
 
     return res
       .status(200)
@@ -1976,15 +2139,17 @@ export default async function handler(
           grounding,
       });
   } catch (error) {
-    return res
-      .status(500)
-      .json({
-        error:
+    return failAnalysis(
+      500,
+      "ANALYSIS_FAILED",
+      ar
+        ? "حدث خطأ مؤقت أثناء التحليل. لم تُحتسب المحاولة."
+        : "A temporary analysis error occurred. This attempt was not counted.",
+      {
+        details:
           error?.message ||
           "Unexpected server error.",
-
-        _usage:
-          usage,
-      });
+      }
+    );
   }
 }

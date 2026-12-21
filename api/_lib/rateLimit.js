@@ -8,6 +8,15 @@ function todayStr() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function nextResetAt() {
+  const now = new Date();
+  return new Date(Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1
+  )).toISOString();
+}
+
 async function sbFetch(path, opts = {}) {
   const SUPABASE_URL = process.env.SUPABASE_URL;
   const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -36,45 +45,39 @@ export async function getDefaultDailyLimit() {
 }
 
 async function getUserOverride(userId) {
-  try {
-    const r = await sbFetch(`/rest/v1/profiles?id=eq.${userId}&select=daily_limit_override`);
-    if (!r.ok) return null;
-    const rows = await r.json();
-    const n = rows?.[0]?.daily_limit_override;
-    return typeof n === "number" && n > 0 ? n : null;
-  } catch (e) {
-    return null;
+  const r = await sbFetch(`/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=daily_limit_override`);
+  if (!r.ok) {
+    throw new Error(`تعذر قراءة حد المستخدم (${r.status}).`);
   }
+  const rows = await r.json();
+  const n = rows?.[0]?.daily_limit_override;
+  return typeof n === "number" && n > 0 ? n : null;
 }
 
 async function getTodayUsage(userId) {
-  try {
-    const r = await sbFetch(`/rest/v1/usage_daily?user_id=eq.${userId}&day=eq.${todayStr()}&select=count`);
-    if (!r.ok) return 0;
-    const rows = await r.json();
-    return rows?.[0]?.count || 0;
-  } catch (e) {
-    return 0;
+  const r = await sbFetch(`/rest/v1/usage_daily?user_id=eq.${encodeURIComponent(userId)}&day=eq.${todayStr()}&select=count`);
+  if (!r.ok) {
+    throw new Error(`تعذر قراءة الاستخدام اليومي (${r.status}).`);
   }
+  const rows = await r.json();
+  return rows?.[0]?.count || 0;
 }
 
 async function incrementUsage(userId, currentCount) {
-  try {
-    await sbFetch(`/rest/v1/usage_daily?on_conflict=user_id,day`, {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates" },
-      body: JSON.stringify({ user_id: userId, day: todayStr(), count: currentCount + 1 }),
-    });
-  } catch (e) {
-    console.error("[rateLimit] فشل تسجيل الاستخدام:", e.message || e);
+  const r = await sbFetch(`/rest/v1/usage_daily?on_conflict=user_id,day`, {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates" },
+    body: JSON.stringify({ user_id: userId, day: todayStr(), count: currentCount + 1 }),
+  });
+
+  if (!r.ok) {
+    const message = await r.text().catch(() => "");
+    throw new Error(`تعذر حجز التحليل (${r.status})${message ? `: ${message}` : ""}`);
   }
 }
 
-/**
- * يتحقق من الحد اليومي، وإذا لسا ما وصله يسجل استخدام جديد فوراً (عشان يمنع تسابق طلبات متزامنة).
- * يرجع: { allowed, used, limit }
- */
-export async function checkAndIncrementUsage(userId) {
+/** يرجع الاستهلاك الحالي بدون احتساب تحليل جديد. */
+export async function getUsageStatus(userId) {
   const [defaultLimit, override, used] = await Promise.all([
     getDefaultDailyLimit(),
     getUserOverride(userId),
@@ -82,10 +85,51 @@ export async function checkAndIncrementUsage(userId) {
   ]);
   const limit = override ?? defaultLimit;
 
+  return {
+    allowed: used < limit,
+    used,
+    limit,
+    resetsAt: nextResetAt(),
+  };
+}
+
+/**
+ * يعيد حجزاً واحداً عند فشل التحليل قبل إنتاج نتيجة صالحة، حتى لا يخسر المستخدم
+ * محاولة بسبب عطل مؤقت في Gemini أو في أحد مزودي البيانات.
+ */
+export async function releaseUsage(userId) {
+  const used = await getTodayUsage(userId);
+  const nextCount = Math.max(0, used - 1);
+
+  const r = await sbFetch(
+    `/rest/v1/usage_daily?user_id=eq.${encodeURIComponent(userId)}&day=eq.${todayStr()}`,
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ count: nextCount }),
+    }
+  );
+
+  if (!r.ok) {
+    const message = await r.text().catch(() => "");
+    throw new Error(`تعذر إعادة المحاولة (${r.status})${message ? `: ${message}` : ""}`);
+  }
+
+  return { used: nextCount, resetsAt: nextResetAt() };
+}
+
+/**
+ * يتحقق من الحد اليومي، وإذا لسا ما وصله يسجل استخدام جديد فوراً (عشان يمنع تسابق طلبات متزامنة).
+ * يرجع: { allowed, used, limit }
+ */
+export async function checkAndIncrementUsage(userId) {
+  const status = await getUsageStatus(userId);
+  const { used, limit } = status;
+
   if (used >= limit) {
-    return { allowed: false, used, limit };
+    return status;
   }
 
   await incrementUsage(userId, used);
-  return { allowed: true, used: used + 1, limit };
+  return { ...status, allowed: true, used: used + 1 };
 }

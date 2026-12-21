@@ -83,6 +83,16 @@ function headers() {
   return { "Content-Type": "application/json", "x-admin-secret": ADMIN_SECRET };
 }
 
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>'"]/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "'": "&#39;",
+    '"': "&quot;",
+  })[char]);
+}
+
 document.getElementById("loginBtn").onclick = async () => {
   ADMIN_SECRET = document.getElementById("secretInput").value.trim();
   const ok = await loadUsers();
@@ -160,13 +170,13 @@ function renderUsers(users) {
       : "—";
 
     tr.innerHTML = `
-      <td>${u.email || ""}</td>
+      <td>${escapeHtml(u.email)}</td>
       <td><span class="badge ${badgeClass}">${badgeText}</span></td>
       <td>${expiryText}</td>
-      <td><input type="number" min="0" class="limit-input" data-id="${u.id}" value="${u.daily_limit_override ?? ""}" placeholder="افتراضي" style="width:70px;" /></td>
-      <td><input class="notes-input" data-id="${u.id}" value="${u.notes || ""}" placeholder="ملاحظة" /></td>
+      <td><input type="number" min="0" class="limit-input" data-id="${escapeHtml(u.id)}" value="${escapeHtml(u.daily_limit_override ?? "")}" placeholder="افتراضي" style="width:70px;" /></td>
+      <td><input class="notes-input" data-id="${escapeHtml(u.id)}" value="${escapeHtml(u.notes)}" placeholder="ملاحظة" /></td>
       <td>
-        <select class="duration-select" data-id="${u.id}">
+        <select class="duration-select" data-id="${escapeHtml(u.id)}">
           <option value="7">أسبوع</option>
           <option value="30" selected>شهر</option>
           <option value="60">شهرين</option>
@@ -174,8 +184,8 @@ function renderUsers(users) {
           <option value="180">6 أشهر</option>
           <option value="365">سنة</option>
         </select>
-        <button class="activate-btn" data-id="${u.id}">تفعيل/تجديد</button>
-        <button class="deactivate-btn" data-id="${u.id}">إيقاف الآن</button>
+        <button class="activate-btn" data-id="${escapeHtml(u.id)}">تفعيل/تجديد</button>
+        <button class="deactivate-btn" data-id="${escapeHtml(u.id)}">إيقاف الآن</button>
       </td>
     `;
     body.appendChild(tr);

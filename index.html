@@ -1047,6 +1047,16 @@ function t(key, ...args) {
   return val || key;
 }
 
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>'"]/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "'": "&#39;",
+    '"': "&quot;",
+  })[char]);
+}
+
 function applyLang() {
   document.documentElement.lang = currentLang;
   document.documentElement.dir = currentLang === "ar" ? "rtl" : "ltr";
@@ -1158,6 +1168,7 @@ async function handleSession(session) {
     }
     document.getElementById("userEmailLabel").textContent = label;
     document.getElementById("histCount").textContent = getHistory().length;
+    loadUsageStatus();
   } else {
     document.getElementById("pendingCard").style.display = "block";
     document.getElementById("appContent").style.display = "none";
@@ -1292,7 +1303,7 @@ function renderSources(sources) {
   if (!sources) { box.style.display = "none"; return; }
   const { price, cotRows, headlines, calendar, technical, treasuryYield, dxy, dataQuality } = sources;
   let html = "";
-  html += `<div class="src-line"><b>${currentLang==="ar"?"السعر المستخدم:":"Price Used:"}</b> ${price ? price.price + " $ (" + (currentLang==="ar"?"تحديث:":"Updated:") + " " + price.updatedAtReadable + ")" : (currentLang==="ar"?"تعذر الجلب":"Failed to fetch")}</div>`;
+  html += `<div class="src-line"><b>${currentLang==="ar"?"السعر المستخدم:":"Price Used:"}</b> ${price ? escapeHtml(price.price) + " $ (" + (currentLang==="ar"?"تحديث:":"Updated:") + " " + escapeHtml(price.updatedAtReadable) + ")" : (currentLang==="ar"?"تعذر الجلب":"Failed to fetch")}</div>`;
   html += `<div class="src-line"><b>COT:</b> ${cotRows ? cotRows.length : 0} ${currentLang==="ar"?"صفوف":"rows"}</div>`;
   html += `<div class="src-line"><b>${currentLang==="ar"?"الأخبار:":"News:"}</b> ${headlines ? headlines.length : 0} ${currentLang==="ar"?"عنوان":"headlines"}</div>`;
   html += `<div class="src-line"><b>${currentLang==="ar"?"التقويم:":"Calendar:"}</b> ${calendar ? calendar.length : 0} ${currentLang==="ar"?"حدث":"events"}</div>`;
@@ -1312,13 +1323,13 @@ function renderSources(sources) {
     html += `<div class="src-line"><b>${currentLang==="ar"?"السندات والدولار:":"Treasury & DXY:"}</b> 10Y ${treasuryYield != null ? treasuryYield.toFixed(2)+'%' : 'N/A'} · DXY ${dxy != null ? dxy.toFixed(2) : 'N/A'}</div>`;
   }
   if (technical?.marketRegime) {
-    html += `<div class="src-line"><b>${currentLang==="ar"?"نظام السوق:":"Market regime:"}</b> ${technical.marketRegime.type} · ${currentLang==="ar"?"التوافق الفني":"Technical confluence"} ${technical.technicalConfluence?.score ?? "-"}/100</div>`;
+    html += `<div class="src-line"><b>${currentLang==="ar"?"نظام السوق:":"Market regime:"}</b> ${escapeHtml(technical.marketRegime.type)} · ${currentLang==="ar"?"التوافق الفني":"Technical confluence"} ${escapeHtml(technical.technicalConfluence?.score ?? "-")}/100</div>`;
   }
   if (dataQuality) {
-    html += `<div class="src-line"><b>${currentLang==="ar"?"جودة البيانات:":"Data quality:"}</b> ${dataQuality.score}%${dataQuality.missing?.length ? ` · ${currentLang==="ar"?"ناقص":"Missing"}: ${dataQuality.missing.join(", ")}` : ""}</div>`;
+    html += `<div class="src-line"><b>${currentLang==="ar"?"جودة البيانات:":"Data quality:"}</b> ${escapeHtml(dataQuality.score)}%${dataQuality.missing?.length ? ` · ${currentLang==="ar"?"ناقص":"Missing"}: ${escapeHtml(dataQuality.missing.join(", "))}` : ""}</div>`;
   }
   if (headlines && headlines.length) {
-    html += `<div class="src-line" style="margin-top:6px;"><b>${currentLang==="ar"?"أهم العناوين:":"Top Headlines:"}</b><br>${headlines.slice(0,5).map(h=>"• "+h).join("<br>")}</div>`;
+    html += `<div class="src-line" style="margin-top:6px;"><b>${currentLang==="ar"?"أهم العناوين:":"Top Headlines:"}</b><br>${headlines.slice(0,5).map(h=>"• "+escapeHtml(h)).join("<br>")}</div>`;
   }
   box.innerHTML = html;
   box.style.display = "block";
@@ -1327,9 +1338,75 @@ function renderSources(sources) {
 function updateUsageBar(usage) {
   lastUsage = usage;
   const el = document.getElementById("usageBar");
-  if (!usage) { el.textContent = ""; return; }
-  el.textContent = usage.used >= usage.limit ? t("usageReached", usage.limit) : t("usageText", usage.used, usage.limit);
-  el.className = "usage-bar" + (usage.used >= usage.limit ? " limit-reached" : "");
+  const btn = document.getElementById("autoBtn");
+  if (!usage) {
+    el.textContent = "";
+    btn.disabled = false;
+    return;
+  }
+
+  const reached = usage.used >= usage.limit;
+  let message = reached
+    ? t("usageReached", usage.limit)
+    : t("usageText", usage.used, usage.limit);
+
+  if (reached && usage.resetsAt) {
+    const resetTime = new Date(usage.resetsAt).toLocaleTimeString(
+      currentLang === "ar" ? "ar-EG" : "en-US",
+      { hour: "numeric", minute: "2-digit" }
+    );
+    message += currentLang === "ar"
+      ? ` يتجدد الحد عند ${resetTime}.`
+      : ` The limit resets at ${resetTime}.`;
+  }
+
+  el.textContent = message;
+  el.className = "usage-bar" + (reached ? " limit-reached" : "");
+  btn.disabled = reached;
+  btn.setAttribute("aria-disabled", reached ? "true" : "false");
+}
+
+async function loadUsageStatus() {
+  if (!currentSession) return;
+
+  try {
+    const response = await fetch("/api/auto-analyze", {
+      method: "GET",
+      headers: authHeaders(),
+      cache: "no-store",
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data._usage) updateUsageBar(data._usage);
+  } catch (e) {
+    // فشل جلب العداد لا يمنع المستخدم من رؤية الواجهة؛ سيُتحقق منه عند الطلب.
+  }
+}
+
+function friendlyAnalyzeError(data, status) {
+  const code = data?.code || "";
+
+  if (code === "DAILY_LIMIT_REACHED") {
+    return data?.error || t("usageReached", data?._usage?.limit || 0);
+  }
+  if (code === "AI_RATE_LIMITED") {
+    return currentLang === "ar"
+      ? "خدمة الذكاء الاصطناعي مزدحمة حالياً. لم تُحتسب المحاولة؛ حاول بعد دقيقة."
+      : "The AI service is temporarily busy. This attempt was not counted; try again in a minute.";
+  }
+  if (code === "AI_EMPTY_RESPONSE" || code === "ANALYSIS_FAILED") {
+    return currentLang === "ar"
+      ? "تعذر إكمال التحليل مؤقتاً، ولم تُحتسب المحاولة. حاول مجدداً."
+      : "The analysis could not be completed, and the attempt was not counted. Please retry.";
+  }
+  if (code === "USAGE_UNAVAILABLE") {
+    return currentLang === "ar"
+      ? "تعذر التحقق من الحد اليومي الآن. حاول بعد قليل."
+      : "The daily limit could not be checked. Please try again shortly.";
+  }
+
+  return data?.error || (status >= 500
+    ? (currentLang === "ar" ? "الخدمة غير متاحة مؤقتاً." : "The service is temporarily unavailable.")
+    : (currentLang === "ar" ? "تعذر تنفيذ التحليل." : "The analysis could not be completed."));
 }
 
 function updateQuickStats(technical, price) {
@@ -1345,11 +1422,15 @@ function updateQuickStats(technical, price) {
 
 async function autoAnalyze() {
   const btn = document.getElementById("autoBtn");
+  if (lastUsage && lastUsage.used >= lastUsage.limit) {
+    showToast(t("usageReached", lastUsage.limit), "error");
+    return;
+  }
+
   btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
   document.getElementById("autoBtnIcon").innerHTML = '<span class="spin">⏳</span>';
   document.getElementById("autoBtnLabel").textContent = t("loading");
-  document.getElementById("sourcesBox").style.display = "none";
-  document.getElementById("resultCard").style.display = "none";
 
   try {
     const response = await fetch("/api/auto-analyze", {
@@ -1357,11 +1438,11 @@ async function autoAnalyze() {
       headers: { ...authHeaders(), "Content-Type": "application/json" },
       body: JSON.stringify({ lang: currentLang })
     });
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (data._usage) updateUsageBar(data._usage);
     if (!response.ok) {
-      if (response.status === 429) { showToast(data.error, "error"); return; }
-      throw new Error(data.error || "Server error");
+      showToast(friendlyAnalyzeError(data, response.status), "error");
+      return;
     }
 
     renderSources(data._sources);
@@ -1406,10 +1487,19 @@ async function autoAnalyze() {
     };
     showResult(entry, data._sources);
     saveHistory(entry);
+    if (data._parse_error) {
+      showToast(
+        currentLang === "ar"
+          ? "الرد لم يكن منظماً، لذلك لم تُحتسب المحاولة ويمكنك إعادة التحليل."
+          : "The response was not structured, so the attempt was not counted and you can retry.",
+        "error"
+      );
+    }
   } catch (e) {
     showToast(t("toastAnalyzeError") + (e.message || ""), "error");
   } finally {
-    btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+    btn.disabled = !!(lastUsage && lastUsage.used >= lastUsage.limit);
     document.getElementById("autoBtnIcon").textContent = "⚡";
     document.getElementById("autoBtnLabel").textContent = t("btnAnalyze");
   }
@@ -1567,7 +1657,7 @@ function renderTraderDashboard(r, sources) {
     const width = risk ? pos : Math.abs(pos)/2;
     const row = document.createElement("div"); row.className = "pillar-row";
     const fillClass = risk ? "risk" : pos > 0 ? "positive" : pos < 0 ? "negative" : "";
-    row.innerHTML = `<span>${labels[key] || key}</span><span class="pillar-track"><span class="pillar-mid"></span><span class="pillar-fill ${fillClass}" style="left:${left}%;width:${width}%;"></span></span><span class="mono">${pos}</span>`;
+    row.innerHTML = `<span>${escapeHtml(labels[key] || key)}</span><span class="pillar-track"><span class="pillar-mid"></span><span class="pillar-fill ${fillClass}" style="left:${left}%;width:${width}%;"></span></span><span class="mono">${pos}</span>`;
     wrap.appendChild(row);
   });
   const nt = document.getElementById("tdNoTrade");
@@ -1604,11 +1694,11 @@ function showResult(r, sources) {
     let sltpHtml = "";
     if (r.stop_loss_suggestion || r.take_profit_suggestion) {
       sltpHtml = `<div class="sltp-row">
-        ${r.stop_loss_suggestion ? `<span>🛑 <b>وقف الخسارة:</b> <span class="mono sl">${r.stop_loss_suggestion}</span></span>` : ''}
-        ${r.take_profit_suggestion ? `<span>🎯 <b>جني الأرباح:</b> <span class="mono tp">${r.take_profit_suggestion}</span></span>` : ''}
+        ${r.stop_loss_suggestion ? `<span>🛑 <b>وقف الخسارة:</b> <span class="mono sl">${escapeHtml(r.stop_loss_suggestion)}</span></span>` : ''}
+        ${r.take_profit_suggestion ? `<span>🎯 <b>جني الأرباح:</b> <span class="mono tp">${escapeHtml(r.take_profit_suggestion)}</span></span>` : ''}
       </div>`;
     }
-    dailyEl.innerHTML = `<span style="font-weight:600; color:var(--gold);">${t("dailyOutlookTitle")}</span><br>${r.daily_outlook}${sltpHtml}`;
+    dailyEl.innerHTML = `<span style="font-weight:600; color:var(--gold);">${escapeHtml(t("dailyOutlookTitle"))}</span><br>${escapeHtml(r.daily_outlook)}${sltpHtml}`;
     dailyEl.style.display = "block";
   } else {
     dailyEl.style.display = "none";
@@ -1620,8 +1710,8 @@ function showResult(r, sources) {
     let zoomHtml = `<div class="zoom-card">
       <div class="zoom-title">🔍 السياق الأوسع (Zoom Out)</div>
       <div class="zoom-body">
-        ${r.weekly_context ? `<div><b>📅 أسبوعي:</b> ${r.weekly_context}</div>` : ''}
-        ${r.monthly_context ? `<div style="margin-top:6px;"><b>📆 شهري:</b> ${r.monthly_context}</div>` : ''}
+        ${r.weekly_context ? `<div><b>📅 أسبوعي:</b> ${escapeHtml(r.weekly_context)}</div>` : ''}
+        ${r.monthly_context ? `<div style="margin-top:6px;"><b>📆 شهري:</b> ${escapeHtml(r.monthly_context)}</div>` : ''}
       </div>
     </div>`;
     zoomWrap.innerHTML = zoomHtml;
@@ -1675,7 +1765,7 @@ function showResult(r, sources) {
 
     const bsRec = document.getElementById("bsRecommendation");
     if (r.bs_recommendation) {
-      bsRec.innerHTML = "💡 " + r.bs_recommendation;
+      bsRec.textContent = "💡 " + r.bs_recommendation;
       bsRec.style.display = "flex";
       const recText = r.bs_recommendation.toLowerCase();
       bsRec.className = "bs-recommendation";
@@ -1697,7 +1787,7 @@ function showResult(r, sources) {
   // ========== Invalidation ==========
   const invEl = document.getElementById("resInvalidation");
   if (r.invalidation_level) {
-    invEl.innerHTML = `${t("invalidationPrefix")} <b>${r.invalidation_level}</b> ${t("invalidationSuffix")}`;
+    invEl.innerHTML = `${escapeHtml(t("invalidationPrefix"))} <b>${escapeHtml(r.invalidation_level)}</b> ${escapeHtml(t("invalidationSuffix"))}`;
     invEl.style.display = "block";
   } else invEl.style.display = "none";
 
@@ -1800,11 +1890,11 @@ function renderHistory() {
     row.innerHTML = `
       <div class="hist-left">
         <span>${dirEmoji(item.trend)}</span>
-        <span style="color:${dirColor(item.trend)}; font-size:13px;">${item.trend}</span>
-        <span class="mono" style="font-size:11px; color:var(--text-dim);">${item.date}</span>
-        ${item.analysis_price ? `<span class="mono" style="font-size:11px; color:var(--gold);">$${item.analysis_price}</span>` : ""}
-        ${item.data_quality_score != null ? `<span class="mono" style="font-size:10px; color:var(--text-muted);">DQ ${item.data_quality_score}%</span>` : ""}
-        <span class="mono" style="font-size:11px; color:var(--text-dim);">${t("confLabel")} ${item.confidence}%</span>
+        <span style="color:${dirColor(item.trend)}; font-size:13px;">${escapeHtml(item.trend)}</span>
+        <span class="mono" style="font-size:11px; color:var(--text-dim);">${escapeHtml(item.date)}</span>
+        ${item.analysis_price ? `<span class="mono" style="font-size:11px; color:var(--gold);">$${escapeHtml(item.analysis_price)}</span>` : ""}
+        ${item.data_quality_score != null ? `<span class="mono" style="font-size:10px; color:var(--text-muted);">DQ ${escapeHtml(item.data_quality_score)}%</span>` : ""}
+        <span class="mono" style="font-size:11px; color:var(--text-dim);">${escapeHtml(t("confLabel"))} ${escapeHtml(item.confidence)}%</span>
         ${badge}
       </div>
       <div class="hist-actions">
@@ -1824,4 +1914,4 @@ document.getElementById("histCount").textContent = getHistory().length;
 </script>
 
 
-</body><div id="codex-browser-sidebar-comments-root" style="position: fixed; inset: 0px; pointer-events: none; z-index: 2147483647;"></div></html>
+</body></html>
