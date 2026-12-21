@@ -1707,16 +1707,17 @@ export default async function handler(
         lang,
       });
 
-    const model =
-      process.env.GEMINI_MODEL ||
-      "gemini-3.5-flash-lite";
+    const models =
+      process.env.GEMINI_MODEL
+        ? [process.env.GEMINI_MODEL]
+        : [
+            "gemini-helium",
+            "gemini-3.5-flash-lite",
+          ];
 
     const useGoogleSearch =
       process.env.GEMINI_GOOGLE_SEARCH ===
       "true";
-
-    const url =
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
     const requestBody = {
       contents: [
@@ -1763,38 +1764,80 @@ export default async function handler(
       },
     };
 
-    const response =
-      await fetch(
-        url,
-        {
-          method: "POST",
-
-          headers: {
-            "Content-Type":
-              "application/json",
-          },
-
-          body:
-            JSON.stringify(
-              requestBody
-            ),
-        }
-      );
-
-    const rawGeminiResponse =
-      await response.text();
-
+    let response;
+    let rawGeminiResponse = "";
     let geminiData = {};
 
-    try {
-      geminiData =
-        rawGeminiResponse
-          ? JSON.parse(
-              rawGeminiResponse
-            )
-          : {};
-    } catch {
-      geminiData = {};
+    for (const [index, model] of
+      models.entries()) {
+      const url =
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+      response =
+        await fetch(
+          url,
+          {
+            method: "POST",
+
+            headers: {
+              "Content-Type":
+                "application/json",
+            },
+
+            body:
+              JSON.stringify(
+                requestBody
+              ),
+          }
+        );
+
+      rawGeminiResponse =
+        await response.text();
+
+      try {
+        geminiData =
+          rawGeminiResponse
+            ? JSON.parse(
+                rawGeminiResponse
+              )
+            : {};
+      } catch {
+        geminiData = {};
+      }
+
+      if (response.ok) {
+        break;
+      }
+
+      const upstreamMessage =
+        geminiData
+          ?.error
+          ?.message ||
+        rawGeminiResponse ||
+        "Gemini request failed.";
+
+      console.error(
+        "[auto-analyze] Gemini request failed:",
+        model,
+        response.status,
+        upstreamMessage,
+        JSON.stringify(
+          geminiData
+            ?.error
+            ?.details ||
+          []
+        )
+      );
+
+      const canTryFallback =
+        index < models.length - 1 &&
+        [404, 429, 503].includes(
+          response.status
+        );
+
+      if (!canTryFallback) {
+        break;
+      }
     }
 
     if (!response.ok) {
@@ -1806,19 +1849,8 @@ export default async function handler(
         "Gemini request failed.";
 
       const rateLimited =
-        response.status === 429;
-
-      console.error(
-        "[auto-analyze] Gemini request failed:",
-        response.status,
-        upstreamMessage,
-        JSON.stringify(
-          geminiData
-            ?.error
-            ?.details ||
-          []
-        )
-      );
+        response.status === 429 ||
+        response.status === 503;
 
       if (rateLimited) {
         res.setHeader(
