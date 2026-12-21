@@ -90,6 +90,16 @@ function cotNum(row, key) {
   return safeNumber(row?.[key]);
 }
 
+async function chartQuote(symbol) {
+  try {
+    const response = await fetch("https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(symbol) + "?interval=1d&range=5d", {headers:HEADERS, signal:AbortSignal.timeout(4500)});
+    if (!response.ok) return null;
+    const meta = (await response.json())?.chart?.result?.[0]?.meta;
+    if (meta?.symbol !== symbol || !(meta.regularMarketPrice > 0) || !meta.regularMarketTime) return null;
+    return {value:meta.regularMarketPrice, date:new Date(meta.regularMarketTime*1000).toISOString().slice(0,10), source:"Yahoo Finance · " + symbol};
+  } catch { return null; }
+}
+
 function deriveCotSnapshot(rows) {
   if (!Array.isArray(rows) || !rows.length) return null;
 
@@ -313,16 +323,15 @@ async function fetchTreasuryYield() {
     const url =
       "https://www.alphavantage.co/query" +
       "?function=TREASURY_YIELD" +
-      "&interval=monthly" +
+      "&interval=daily" +
       "&maturity=10year" +
       `&apikey=${apiKey}`;
 
     const r = await fetch(url);
     const data = await r.json();
 
-    return safeNumber(
-      data?.data?.[0]?.value
-    );
+    const row = data?.data?.find(row => safeNumber(row.value) != null);
+    return row ? {value:Number(row.value), date:row.date, source:"Alpha Vantage"} : null;
   } catch {
     return null;
   }
@@ -350,7 +359,7 @@ async function fetchDXY() {
     const quote = safeNumber(
       data?.["Global Quote"]?.["05. price"]
     );
-    return quote > 0 ? quote : null;
+    return quote > 0 ? {value:quote, date:data["Global Quote"]["07. latest trading day"], source:"Alpha Vantage"} : null;
   } catch {
     return null;
   }
@@ -1665,8 +1674,8 @@ export default async function handler(
       headlines,
       calendar,
       technical,
-      treasuryYield,
-      dxy,
+      yieldQuote,
+      dollarQuote,
     ] =
       await Promise.all([
         fetchGoldPrice(),
@@ -1674,9 +1683,11 @@ export default async function handler(
         fetchNews(),
         fetchEconomicCalendar(),
         getTechnicalSnapshot(),
-        fetchTreasuryYield(),
-        fetchDXY(),
+        fetchTreasuryYield().then(q => q || chartQuote("^TNX")),
+        fetchDXY().then(q => q || chartQuote("DX-Y.NYB")),
       ]);
+    const treasuryYield = yieldQuote?.value ?? null;
+    const dxy = dollarQuote?.value ?? null;
 
     const cotSnapshot =
       deriveCotSnapshot(
@@ -1733,7 +1744,7 @@ export default async function handler(
           parts: [
             {
               text:
-                userMessage,
+                userMessage + "\nQuote metadata: " + JSON.stringify({treasury:yieldQuote,dxy:dollarQuote}),
             },
           ],
         },
@@ -1743,7 +1754,7 @@ export default async function handler(
         parts: [
           {
             text:
-              systemPrompt,
+              systemPrompt + " Use the attached quote metadata for attribution and dates. An isolated observation cannot establish a rising or falling trend. Distinguish observed values from news interpretations. Identify which missing inputs could change the decision and state a falsifiable condition for each weekly scenario.",
           },
         ],
       },
@@ -1948,6 +1959,7 @@ export default async function handler(
       );
 
     const sources = {
+      yieldQuote, dollarQuote,
       price:
         priceInfo,
 
@@ -2076,7 +2088,7 @@ export default async function handler(
                           : "unavailable",
                       source_name:
                         dxy != null
-                          ? "Alpha Vantage"
+                          ? dollarQuote?.source
                           : "",
                     },
 
@@ -2091,7 +2103,7 @@ export default async function handler(
                           : "unavailable",
                       source_name:
                         treasuryYield != null
-                          ? "Alpha Vantage"
+                          ? yieldQuote?.source
                           : "",
                     },
 
@@ -2193,6 +2205,9 @@ export default async function handler(
         }
       );
 
+    for (const [field, quote] of [["dxy", dollarQuote], ["treasury_10y", yieldQuote]]) {
+      if (quote) safeResult.macro_data[field].source_name = [quote.source, quote.date].filter(Boolean).join(" · ");
+    }
     reservationActive = false;
 
     return res

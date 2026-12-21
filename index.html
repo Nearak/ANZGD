@@ -1177,6 +1177,7 @@ async function handleSession(session) {
     document.getElementById("userEmailLabel").textContent = label;
     document.getElementById("histCount").textContent = getHistory().length;
     loadUsageStatus();
+    refreshWeeklyHistory();
   } else {
     document.getElementById("pendingCard").style.display = "block";
     document.getElementById("appContent").style.display = "none";
@@ -1291,7 +1292,7 @@ document.getElementById("histToggle").onclick = () => {
   const open = body.style.display !== "none";
   body.style.display = open ? "none" : "block";
   document.getElementById("histArrow").textContent = open ? "▾" : "▴";
-  if (!open) renderHistory();
+  if (!open) { renderHistory(); refreshWeeklyHistory(); }
 };
 
 // ==================== TAB SWITCHING ====================
@@ -1501,7 +1502,7 @@ async function autoAnalyze() {
     };
     showResult(entry, data._sources);
     status.textContent = currentLang === "ar" ? "اكتمل التحليل. النتيجة أدناه." : "Analysis complete. Results are below.";
-    saveHistory(entry);
+    if (!data._parse_error) saveHistory(entry);
     if (data._parse_error) {
       showToast(
         currentLang === "ar"
@@ -1876,7 +1877,47 @@ function setOutcome(ts, outcome) {
   localStorage.setItem(HISTORY_KEY, JSON.stringify(h));
   renderHistory();
 }
+const dayMs = 86400000;
+function weeklyDay(item) {
+  return Number.isFinite(item.ts) ? new Date(item.ts + 7*dayMs).toISOString().slice(0,10) : "";
+}
+const lastDayCheck = new Map();
+let checkingHistory = false;
+async function refreshWeeklyHistory() {
+  if (checkingHistory || !currentSession) return;
+  checkingHistory = true;
+  try {
+    const today = new Date().toISOString().slice(0,10);
+    const days = new Set(getHistory().filter(x => !x.weeklyActual).map(weeklyDay));
+    for (const day of days) {
+      if (!day || day >= today || Date.now() - (lastDayCheck.get(day) || 0) < 15*60000) continue;
+      lastDayCheck.set(day, Date.now());
+      const response = await fetch("/api/weekly-price?day=" + day, {headers:authHeaders()});
+      if (!response.ok) break;
+      const data = await response.json();
+      if (data.day !== day || !(data.price > 0)) continue;
+      const items = getHistory();
+      for (const item of items) {
+        if (weeklyDay(item) === day) item.weeklyActual = {day, price:data.price};
+      }
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(items));
+      renderHistory();
+    }
+  } catch (error) { console.warn("Weekly history could not refresh", error.message); }
+  finally { checkingHistory = false; }
+}
+setInterval(() => { if (!document.hidden) refreshWeeklyHistory(); }, 15*60000);
+function weeklyDirection(item) {
+  if (!item.weeklyActual || !(item.analysis_price > 0)) return null;
+  const change = Math.sign(item.weeklyActual.price - item.analysis_price);
+  const trend = String(item.trend);
+  if (/صعود|bull/i.test(trend)) return change > 0;
+  if (/هبوط|bear/i.test(trend)) return change < 0;
+  if (/محايد|neutral/i.test(trend)) return Math.abs(item.weeklyActual.price/item.analysis_price - 1) <= 0.005;
+  return null;
+}
 function predictionCorrect(item) {
+  if (item.weeklyActual) return weeklyDirection(item);
   if (!item.outcome) return null;
   if (item.trend === "محايد" || item.trend === "Neutral") return null;
   const wentUp = item.outcome === "ارتفع" || item.outcome === "Went Up";
@@ -1890,8 +1931,9 @@ function renderHistory() {
   document.getElementById("histCount").textContent = h.length;
   
   // ========== التقييم الذاتي (Feedback Loop) ==========
-  const bullishEval = h.filter(x => x.outcome && (x.trend.includes("صعود") || x.trend.includes("Bull")));
-  const bearishEval = h.filter(x => x.outcome && (x.trend.includes("هبوط") || x.trend.includes("Bear")));
+  const scored = h.filter(x => predictionCorrect(x) != null);
+  const bullishEval = scored.filter(x => /صعود|bull/i.test(x.trend));
+  const bearishEval = scored.filter(x => /هبوط|bear/i.test(x.trend));
   const correctBull = bullishEval.filter(predictionCorrect).length;
   const correctBear = bearishEval.filter(predictionCorrect).length;
   const feedbackEl = document.getElementById("feedbackStats");
@@ -1904,7 +1946,7 @@ function renderHistory() {
     feedbackEl.innerHTML = `<span style="color:var(--text-dim);">${currentLang==="ar"?"لا توجد توقعات مُقيّمة بعد.":"No evaluated forecasts yet."}</span>`;
   }
 
-  const evaluated = h.filter(x => x.outcome && x.trend !== "محايد" && x.trend !== "Neutral");
+  const evaluated = scored;
   const correct = evaluated.filter(predictionCorrect).length;
   const statsBar = document.getElementById("statsBar");
   statsBar.innerHTML = evaluated.length
@@ -1941,6 +1983,26 @@ function renderHistory() {
         <button class="del-btn" data-ts="${item.ts}" title="${currentLang==="ar"?"حذف":"Delete"}">🗑</button>
       </div>`;
     row.querySelector("select").onchange = (e) => setOutcome(item.ts, e.target.value);
+    const ar = currentLang === "ar";
+    const day = weeklyDay(item);
+    const actual = item.weeklyActual;
+    const detail = document.createElement("div");
+    detail.style.cssText = "flex-basis:100%;font-size:13px;line-height:1.6";
+    if (actual) {
+      const band = item.empiricalBand;
+      const within = Number.isFinite(band?.lower) && Number.isFinite(band?.upper)
+        ? actual.price >= band.lower && actual.price <= band.upper : null;
+      const dir = weeklyDirection(item);
+      detail.textContent = (ar ? "متوسط الذهب الفعلي" : "Actual gold daily average") + " · " + day + " UTC · $" + actual.price.toFixed(2)
+        + " · " + (ar ? "الاتجاه: " : "Direction: ") + (dir == null ? "—" : dir ? t("correct") : t("incorrect"))
+        + " · " + (within == null ? (ar ? "لا يوجد نطاق محفوظ" : "No saved range") : (within ? (ar ? "داخل النطاق" : "Inside range") : (ar ? "خارج النطاق" : "Outside range")) + " $" + band.lower.toFixed(2) + "–" + band.upper.toFixed(2));
+      if (/محايد|neutral/i.test(item.trend)) detail.textContent += " (±0.5%)";
+      row.querySelector("select").remove();
+    } else {
+      const due = day < new Date().toISOString().slice(0,10);
+      detail.textContent = (due ? (ar ? "بانتظار سعر تاريخي متاح" : "Awaiting historical price") : (ar ? "التقييم بعد اكتمال يوم" : "Evaluation after end of")) + " " + day + " UTC";
+    }
+    row.appendChild(detail);
     row.querySelector(".del-btn").onclick = () => deleteHistoryItem(item.ts);
     list.appendChild(row);
   });
