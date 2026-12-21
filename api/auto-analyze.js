@@ -20,6 +20,7 @@ const HEADERS = {
 // ============================================================
 
 function safeNumber(value) {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -347,9 +348,10 @@ async function fetchDXY() {
     const r = await fetch(url);
     const data = await r.json();
 
-    return safeNumber(
+    const quote = safeNumber(
       data?.["Global Quote"]?.["05. price"]
     );
+    return quote > 0 ? quote : null;
   } catch {
     return null;
   }
@@ -1113,11 +1115,16 @@ function sanitizeMacroData(
         result.macro_data.dxy.value
       );
 
-    result.macro_data.dxy.value =
-      modelValue;
+    const verified = modelValue > 0 && result.macro_data.dxy.source_type === "google_search";
+    result.macro_data.dxy.value = verified ? modelValue : null;
+    if (!verified) {
+      result.macro_data.dxy.source_type = "unavailable";
+      result.macro_data.dxy.trend = "unknown";
+      result.macro_data.dxy.source_name = "";
+    }
 
     result.dxy_value =
-      modelValue;
+      result.macro_data.dxy.value;
   }
 
   if (treasuryYield != null) {

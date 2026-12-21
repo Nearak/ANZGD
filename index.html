@@ -506,6 +506,12 @@ footer { text-align: center; margin-top: 30px; font-size: 11.5px; color: var(--t
   .ctrl-btn { padding: 6px 10px; font-size: 12px; }
   .feedback-stats { gap: 10px; }
 }
+:focus-visible { outline: 3px solid #c39732; outline-offset: 3px; }
+#analysisStatus { margin-block: .7rem; line-height: 1.5; }
+#analysisStatus:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
 </style>
 <base target="_blank">
 </head>
@@ -737,6 +743,8 @@ footer { text-align: center; margin-top: 30px; font-size: 11.5px; color: var(--t
       <span id="autoBtnIcon">⚡</span>
       <span id="autoBtnLabel" data-i18n="btnAnalyze">حلّل الآن تلقائياً</span>
     </button>
+    <div id="analysisStatus" role="status" aria-live="polite"></div>
+    <div class="usage-bar" id="usageBar"></div>
     <div class="sources-box" id="sourcesBox"></div>
   </div>
 
@@ -841,7 +849,6 @@ footer { text-align: center; margin-top: 30px; font-size: 11.5px; color: var(--t
     </div>
   </div>
 
-  <div class="usage-bar" id="usageBar"></div>
 
   <!-- History -->
   <button class="toggle-btn" id="histToggle" style="margin-top:24px;">
@@ -1320,7 +1327,7 @@ function renderSources(sources) {
     }
   }
   if (treasuryYield != null || dxy != null) {
-    html += `<div class="src-line"><b>${currentLang==="ar"?"السندات والدولار:":"Treasury & DXY:"}</b> 10Y ${treasuryYield != null ? treasuryYield.toFixed(2)+'%' : 'N/A'} · DXY ${dxy != null ? dxy.toFixed(2) : 'N/A'}</div>`;
+    html += `<div class="src-line"><b>${currentLang==="ar"?"السندات والدولار:":"Treasury & DXY:"}</b> 10Y ${treasuryYield != null ? treasuryYield.toFixed(2)+'%' : 'N/A'} · DXY ${formatDxy(dxy)}</div>`;
   }
   if (technical?.marketRegime) {
     html += `<div class="src-line"><b>${currentLang==="ar"?"نظام السوق:":"Market regime:"}</b> ${escapeHtml(technical.marketRegime.type)} · ${currentLang==="ar"?"التوافق الفني":"Technical confluence"} ${escapeHtml(technical.technicalConfluence?.score ?? "-")}/100</div>`;
@@ -1422,12 +1429,15 @@ function updateQuickStats(technical, price) {
 
 async function autoAnalyze() {
   const btn = document.getElementById("autoBtn");
+  if (btn.getAttribute("aria-busy") === "true") return;
+  const status = document.getElementById("analysisStatus");
   if (lastUsage && lastUsage.used >= lastUsage.limit) {
     showToast(t("usageReached", lastUsage.limit), "error");
     return;
   }
 
   btn.disabled = true;
+  status.textContent = t("loading");
   btn.setAttribute("aria-busy", "true");
   document.getElementById("autoBtnIcon").innerHTML = '<span class="spin">⏳</span>';
   document.getElementById("autoBtnLabel").textContent = t("loading");
@@ -1441,7 +1451,7 @@ async function autoAnalyze() {
     const data = await response.json().catch(() => ({}));
     if (data._usage) updateUsageBar(data._usage);
     if (!response.ok) {
-      showToast(friendlyAnalyzeError(data, response.status), "error");
+      status.textContent = friendlyAnalyzeError(data, response.status);
       return;
     }
 
@@ -1486,6 +1496,7 @@ async function autoAnalyze() {
       ...parsed, outcome: null
     };
     showResult(entry, data._sources);
+    status.textContent = currentLang === "ar" ? "اكتمل التحليل. النتيجة أدناه." : "Analysis complete. Results are below.";
     saveHistory(entry);
     if (data._parse_error) {
       showToast(
@@ -1496,7 +1507,7 @@ async function autoAnalyze() {
       );
     }
   } catch (e) {
-    showToast(t("toastAnalyzeError") + (e.message || ""), "error");
+    status.textContent = t("toastAnalyzeError") + (e.message || "");
   } finally {
     btn.removeAttribute("aria-busy");
     btn.disabled = !!(lastUsage && lastUsage.used >= lastUsage.limit);
@@ -1540,6 +1551,11 @@ function setMacroTrend(id, trend, ar) {
   el.className = "macro-trend " + meta.cls;
 }
 
+function formatDxy(value) {
+  const n = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? n.toFixed(2) : (currentLang === "ar" ? "غير متاح" : "Unavailable");
+}
+
 function renderMacroDashboard(r, sources) {
   const card = document.getElementById("macroCard");
   if (!card) return;
@@ -1565,9 +1581,9 @@ function renderMacroDashboard(r, sources) {
   document.getElementById("macroScoreLabel").textContent = ar ? "تأثير الماكرو" : "Macro Impact";
   document.getElementById("macroCalendarRiskLabel").textContent = ar ? "مخاطر التقويم" : "Calendar Risk";
 
-  const dxyValue = dxy.value ?? r?.dxy_value ?? sources?.dxy;
+  const dxyValue = sources?.dxy ?? (dxy.source_type === "unavailable" ? null : dxy.value ?? r?.dxy_value);
   const y10Value = y10.value ?? r?.treasury_yield_value ?? sources?.treasuryYield;
-  document.getElementById("macroDXY").textContent = dxyValue != null ? Number(dxyValue).toFixed(2) : "—";
+  document.getElementById("macroDXY").textContent = formatDxy(dxyValue);
   document.getElementById("macroYield").textContent = y10Value != null ? Number(y10Value).toFixed(2) + "%" : "—";
   document.getElementById("macroRealYield").textContent = real.value != null ? Number(real.value).toFixed(2) + "%" : "—";
   document.getElementById("macroFedBias").textContent = fed.bias || "—";
