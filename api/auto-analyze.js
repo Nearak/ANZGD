@@ -1709,7 +1709,7 @@ export default async function handler(
 
     const model =
       process.env.GEMINI_MODEL ||
-      "gemini-2.5-flash";
+      "gemini-helium";
 
     const url =
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
