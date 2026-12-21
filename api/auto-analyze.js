@@ -1754,10 +1754,18 @@ export default async function handler(
 
       generationConfig: {
         maxOutputTokens:
-          7000,
+          8192,
 
         temperature:
           0.2,
+
+        responseMimeType:
+          "application/json",
+
+        thinkingConfig: {
+          thinkingLevel:
+            "LOW",
+        },
 
         // يمكن تفعيل Google Search لاحقاً عبر
         // GEMINI_GOOGLE_SEARCH بعد ترقية الحصة.
@@ -1806,7 +1814,35 @@ export default async function handler(
       }
 
       if (response.ok) {
-        break;
+        const hasText =
+          geminiData
+            ?.candidates?.[0]
+            ?.content
+            ?.parts
+            ?.some(
+              (part) =>
+                typeof part.text ===
+                  "string" &&
+                part.text.trim()
+            );
+
+        if (
+          hasText ||
+          index === models.length - 1
+        ) {
+          break;
+        }
+
+        console.error(
+          "[auto-analyze] Gemini returned no text; trying fallback:",
+          model,
+          geminiData
+            ?.candidates?.[0]
+            ?.finishReason ||
+            "unknown"
+        );
+
+        continue;
       }
 
       const upstreamMessage =
