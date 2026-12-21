@@ -17,11 +17,18 @@ export function forecastBand(series) {
   const last = series.length - 1;
   let tested = 0;
   let covered = 0;
+  let naiveError = 0;
+  let driftError = 0;
+  const driftAt = origin => series[origin] + horizon * (series[origin] - series[origin - window]) / window;
   for (let origin = last - horizon; origin >= window; origin -= horizon) {
     const { lower, upper } = bandAt(origin);
     const observed = series[origin + horizon];
     tested++;
+    naiveError += Math.abs(observed - series[origin]);
+    driftError += Math.abs(observed - driftAt(origin));
     if (observed >= lower && observed <= upper) covered++;
   }
-  return { ...bandAt(last), reference: series[last], covered, tested };
+  return { ...bandAt(last), reference: series[last], covered, tested,
+    benchmark: tested ? { naiveMAE: naiveError/tested, driftMAE: driftError/tested,
+      driftProjection: driftAt(last), horizonObservations: horizon } : null };
 }

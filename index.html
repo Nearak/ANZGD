@@ -1716,6 +1716,14 @@ function showResult(r, sources) {
       ? "عرض النطاق مبني على المئين 80 لحجم التحركات التاريخية. " + (band.tested ? `في الاختبار التاريخي وقع المتوسط اليومي النهائي داخل النطاق في ${band.covered} من ${band.tested} فترات منفصلة. العينة محدودة.` : "البيانات غير كافية لتقييم التغطية تاريخياً.")
       : "Width uses the 80th percentile of historical absolute log moves. " + (band.tested ? `The ending daily average landed inside the band in ${band.covered} of ${band.tested} non-overlapping historical periods. Sample size is limited.` : "Insufficient history to evaluate coverage.");
     evidence.append(heading, range, detail);
+    if (band.benchmark) {
+      const {naiveMAE, driftMAE, driftProjection} = band.benchmark;
+      const comparison = document.createElement("p");
+      comparison.textContent = arabic
+        ? `متوسط الخطأ المطلق عبر ${band.tested} فترات: ثبات السعر ${money.format(naiveMAE)}، واستمرار الميل السابق ${money.format(driftMAE)}. الأقل كان أدق تاريخياً. تقدير استمرار الميل الآن ${money.format(driftProjection)}.`
+        : `Mean absolute error over ${band.tested} periods: unchanged price ${money.format(naiveMAE)}, drift ${money.format(driftMAE)}. Lower was more accurate historically. Current drift projection: ${money.format(driftProjection)}.`;
+      evidence.append(comparison);
+    }
   }
   document.getElementById("resCot").textContent = r.cot_reading || "";
   document.getElementById("resNews").textContent = r.news_reading || "";

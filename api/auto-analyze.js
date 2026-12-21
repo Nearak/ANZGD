@@ -1422,6 +1422,33 @@ function sanitizeModelResult(
     }
   }
 
+  const wait = ar ? "انتظار" : "Wait";
+  const plan = result.trade_plan;
+  if (result.decision !== wait) {
+    const buy = result.decision === validDecisions[0];
+    const side = buy ? 1 : -1;
+    const {entry_price: entry, stop_price: stop, target_price: target} = plan;
+    const risk = (entry - stop) * side;
+    const reward = (target - entry) * side;
+    const trigger = normalizeString(plan.trigger);
+    if (![entry, stop, target].every(n => Number.isFinite(n) && n > 0) || !(risk > 0 && reward > 0) || !trigger) {
+      result.decision = wait;
+      result.no_trade_reason = ar ? "تعذّر التحقق من شرط الدخول أو ترتيب الدخول والوقف والهدف الأول." : "Missing trigger or inconsistent entry, stop and first target.";
+    } else {
+      plan.entry_zone = trigger + " · $" + entry;
+      plan.stop_loss = "$" + stop;
+      plan.tp1 = "$" + target;
+      plan.tp2 = plan.tp3 = "";
+      plan.risk_reward = (reward/risk).toFixed(2) + " : 1" + (ar ? " قبل تكاليف التنفيذ" : " before costs");
+      result.stop_loss_suggestion = plan.stop_loss;
+      result.take_profit_suggestion = plan.tp1;
+    }
+  }
+  if (result.decision === wait) {
+    result.trade_plan = {};
+    result.stop_loss_suggestion = result.take_profit_suggestion = "";
+    if (!result.no_trade_reason) result.no_trade_reason = ar ? "شروط تفعيل الصفقة لم تكتمل." : "Entry conditions are not met.";
+  }
   result.intraday_available =
     technical?.intradayAvailable === true;
 
@@ -1754,7 +1781,7 @@ export default async function handler(
         parts: [
           {
             text:
-              systemPrompt + " Use the attached quote metadata for attribution and dates. An isolated observation cannot establish a rising or falling trend. Distinguish observed values from news interpretations. Identify which missing inputs could change the decision and state a falsifiable condition for each weekly scenario.",
+              systemPrompt + " Use quote metadata for dates and attribution. One observation cannot establish a trend. Distinguish observed values from news interpretations. Compare the seven-observation outlook to the unchanged-price baseline and 56-period drift using technical.empiricalBand.benchmark when present; MAE is in USD, smaller is better. Report sample size and avoid treating historical coverage as trade win probability. Correlated technical indicators are not independent confirmations. For a conditional trade include in trade_plan numeric entry_price, stop_price, target_price (first target), and a specific nonempty trigger in the requested language. Anchor levels to supplied data and explain invalidation. Keep trade instructions exclusively in trade_plan. Use Wait when evidence is insufficient.",
           },
         ],
       },
