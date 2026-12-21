@@ -503,7 +503,7 @@ ${missing
   .map((x) => `- ${x}`)
   .join("\n")}
 
-استخدم Google Search لمحاولة استكمالها من مصادر حديثة وموثوقة.
+استخدم فقط البيانات والمصادر المرسلة مع الطلب. إذا لم تتوفر قيمة موثوقة، اتركها غير متاحة.
 
 إذا وجدت قيمة موثوقة:
 source_type = "google_search"
@@ -1709,7 +1709,11 @@ export default async function handler(
 
     const model =
       process.env.GEMINI_MODEL ||
-      "gemini-2.5-flash-lite";
+      "gemini-3.5-flash-lite";
+
+    const useGoogleSearch =
+      process.env.GEMINI_GOOGLE_SEARCH ===
+      "true";
 
     const url =
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
@@ -1737,12 +1741,15 @@ export default async function handler(
         ],
       },
 
-      // Google Search Grounding
-      tools: [
-        {
-          google_search: {},
-        },
-      ],
+      ...(useGoogleSearch
+        ? {
+            tools: [
+              {
+                google_search: {},
+              },
+            ],
+          }
+        : {}),
 
       generationConfig: {
         maxOutputTokens:
@@ -1756,9 +1763,8 @@ export default async function handler(
             0,
         },
 
-        // مهم:
-        // لا تستخدم responseMimeType هنا
-        // لأن google_search tool لا يعمل معه بهذه الصيغة
+        // يمكن تفعيل Google Search لاحقاً عبر
+        // GEMINI_GOOGLE_SEARCH بعد ترقية الحصة.
       },
     };
 
