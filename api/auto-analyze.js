@@ -1810,7 +1810,13 @@ export default async function handler(
       console.error(
         "[auto-analyze] Gemini request failed:",
         response.status,
-        upstreamMessage
+        upstreamMessage,
+        JSON.stringify(
+          geminiData
+            ?.error
+            ?.details ||
+          []
+        )
       );
 
       if (rateLimited) {
