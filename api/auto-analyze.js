@@ -1758,11 +1758,6 @@ export default async function handler(
         temperature:
           0.2,
 
-        thinkingConfig: {
-          thinkingBudget:
-            0,
-        },
-
         // يمكن تفعيل Google Search لاحقاً عبر
         // GEMINI_GOOGLE_SEARCH بعد ترقية الحصة.
       },
