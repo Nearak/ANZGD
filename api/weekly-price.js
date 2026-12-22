@@ -3,6 +3,18 @@ export default async function handler(req, res) {
   if (req.method !== "GET") return res.status(405).end();
   const auth = await verifyActiveUser(req);
   if (!auth.ok) return res.status(auth.status).json({error:auth.error});
+  if (req.query.from !== undefined) {
+    const from = Number(req.query.from), to = Number(req.query.to);
+    if (![from,to].every(Number.isSafeInteger) || from <= 0 || to <= from || to-from > 7*86400 || to > Date.now()/1000) return res.status(400).end();
+    try {
+      const response = await fetch("https://api.gold-api.com/ohlc/XAU?startTimestamp="+from+"&endTimestamp="+to,
+        {headers:{"x-api-key":process.env.GOLD_API_KEY},signal:AbortSignal.timeout(8000)});
+      if (!response.ok) return res.status(503).json({error:"provider"});
+      const {open,high,low,close,startTimestamp,endTimestamp} = await response.json();
+      if (Number(startTimestamp)!==from || Number(endTimestamp)!==to) return res.status(503).json({error:"range"});
+      return res.json({open,high,low,close});
+    } catch { return res.status(503).json({error:"provider"}); }
+  }
   const day = req.query.day;
   const start = Date.parse(day + "T00:00:00Z");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(start) ||

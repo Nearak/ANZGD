@@ -1446,6 +1446,7 @@ function sanitizeModelResult(
 
   const wait = ar ? "انتظار" : "Wait";
   const plan = result.trade_plan;
+  delete result.trackingRule;
   if (result.decision !== wait) {
     const buy = result.decision === validDecisions[0];
     const side = buy ? 1 : -1;
@@ -1458,6 +1459,11 @@ function sanitizeModelResult(
       result.no_trade_reason = ar ? "تعذّر التحقق من شرط الدخول أو ترتيب الدخول والوقف والهدف الأول." : "Missing trigger or inconsistent entry, stop and first target.";
     } else {
       plan.entry_zone = trigger + " · $" + entry;
+      if (["at_or_above", "at_or_below"].includes(plan.price_only_trigger)) {
+        const above = plan.price_only_trigger === "at_or_above";
+        plan.entry_zone = (ar ? "أول سعر مرصود " : "First observed price ") + (above ? "≥ $" : "≤ $") + entry;
+        result.trackingRule = {version:1, side:buy ? "buy" : "sell", trigger:plan.price_only_trigger, entry, stop, target};
+      }
       plan.stop_loss = "$" + stop;
       plan.tp1 = "$" + target;
       plan.tp2 = plan.tp3 = "";
@@ -1794,7 +1800,7 @@ export default async function handler(
             {
               text:
                 userMessage + "\nQuote metadata: " + JSON.stringify({treasury:yieldQuote,dxy:dollarQuote}) +
-                  "\nFor each conditional setup explain how the trigger and invalidation relate to dailyAverageReferences. high5/low5 and high20/low20 are extrema of daily averages, not intraday extremes. Proximity alone does not confirm support or resistance.",
+                  "\nFor a conditional plan include trade_plan.price_only_trigger: at_or_above or at_or_below ONLY when first observed price at that threshold is the complete entry condition. Otherwise set it to manual (retest, time, candle close, event confirmation etc.). Explain how the trigger and invalidation relate to dailyAverageReferences. high5/low5 and high20/low20 are extrema of daily averages, not intraday extremes. Proximity alone does not confirm support or resistance.",
             },
           ],
         },

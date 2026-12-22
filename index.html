@@ -858,6 +858,9 @@ footer { text-align: center; margin-top: 30px; font-size: 11.5px; color: var(--t
     <span id="histArrow">▾</span>
   </button>
   <div id="histBody" style="display:none; margin-top:10px;">
+    <p class="auto-sub" data-i18n="tradeNote">متابعة سعرية لمدة 7 أيام من إصدار الخطة. النتيجة تحاكي شرط السعر ولا تثبت تنفيذ أمر لدى وسيط.</p>
+    <button id="tradeExample" type="button" data-i18n="tradeExample">جرّب مثالاً توضيحياً لتتبّع صفقة</button>
+    <p id="tradeExampleResult" role="status"></p>
     <div class="feedback-stats" id="feedbackStats"><span style="color:var(--text-dim);">لا توجد توقعات مُقيّمة بعد.</span></div>
     <div class="stats-bar" id="statsBar">لسا ما في توقعات مُقيّمة — بعد ما تعرف نتيجة الأسبوع الفعلية، اختارها من كل عنصر بالأسفل.</div>
     <div id="histList"><div style="color:var(--text-dim); font-size:13px; padding:10px;">لسا ما في تحليلات محفوظة.</div></div>
@@ -868,6 +871,7 @@ footer { text-align: center; margin-top: 30px; font-size: 11.5px; color: var(--t
 
 </div><!-- /wrap -->
 
+<script src="/trade-tracker.js"></script>
 <script>
 // ==================== I18N ====================
 const i18n = {
@@ -917,6 +921,8 @@ const i18n = {
     autoTitle: "⚡ تحليل تلقائي كامل",
     autoSub: "يجمع السعر اللحظي + COT + الأخبار + التقويم + المؤشرات اليومية + نماذج التقلب والاحتمال + السندات والدولار، ثم يبني قراراً مشروطاً بدرجة توافق وجودة بيانات واضحة.",
     btnAnalyze: "حلّل الآن تلقائياً",
+    tradeNote:"متابعة سعرية لمدة 7 أيام من إصدار الخطة. النتيجة تحاكي شرط السعر ولا تثبت تنفيذ أمر لدى وسيط.",
+    tradeExample:"جرّب مثالاً توضيحياً لتتبّع صفقة",
     readCot: "قراءة COT",
     readNews: "قراءة الأخبار",
     readCalendar: "التقويم الاقتصادي القادم",
@@ -1004,6 +1010,8 @@ const i18n = {
     autoTitle: "⚡ Full Auto Analysis",
     autoSub: "Combines live price, CFTC COT, news, calendar, real daily technical indicators, volatility/probability context, treasury and DXY data into one risk-aware decision dashboard.",
     btnAnalyze: "Analyze Now",
+    tradeNote:"Price-trigger simulation over seven days from issue. Broker execution is not verified.",
+    tradeExample:"Try a sample trade replay",
     readCot: "COT Reading",
     readNews: "News Reading",
     readCalendar: "Upcoming Economic Calendar",
@@ -1179,6 +1187,7 @@ async function handleSession(session) {
     document.getElementById("histCount").textContent = getHistory().length;
     loadUsageStatus();
     refreshWeeklyHistory();
+    refreshTrades();
   } else {
     document.getElementById("pendingCard").style.display = "block";
     document.getElementById("appContent").style.display = "none";
@@ -1293,7 +1302,7 @@ document.getElementById("histToggle").onclick = () => {
   const open = body.style.display !== "none";
   body.style.display = open ? "none" : "block";
   document.getElementById("histArrow").textContent = open ? "▾" : "▴";
-  if (!open) { renderHistory(); refreshWeeklyHistory(); }
+  if (!open) { renderHistory(); refreshTrades(); refreshWeeklyHistory(); }
 };
 
 // ==================== TAB SWITCHING ====================
@@ -1495,11 +1504,10 @@ async function autoAnalyze() {
     }
 
     const entry = {
-      ts: Date.now(),
       date: new Date().toLocaleDateString(currentLang === "ar" ? "ar-EG" : "en-US", { year: "numeric", month: "short", day: "numeric" }),
       analysis_price: data._sources?.price?.price ?? null,
       data_quality_score: data._sources?.dataQuality?.score ?? parsed.data_quality_score ?? null,
-      ...parsed, empiricalBand: data._sources?.technical?.empiricalBand, outcome: null
+      ...parsed, ts:Date.now(), tradeReplay:null, empiricalBand: data._sources?.technical?.empiricalBand, outcome: null
     };
     showResult(entry, data._sources);
     status.textContent = currentLang === "ar" ? "اكتمل التحليل. النتيجة أدناه." : "Analysis complete. Results are below.";
@@ -1899,6 +1907,55 @@ function setOutcome(ts, outcome) {
   renderHistory();
 }
 const dayMs = 86400000;
+const tradeLabels = {
+  ar:{pending:"لم يتفعّل شرط الدخول حتى آخر فحص",open:"تفعّل الدخول؛ الهدف والوقف قيد المتابعة",target:"تفعّل الدخول ووصل الهدف الأول أولاً",stop:"تفعّل الدخول ووصل الوقف أولاً",ambiguous:"تفعّل الدخول؛ ترتيب الخروج غير محسوم",expired:"انتهى الأسبوع دون تفعيل",unfinished:"تفعّل الدخول وانتهى الأسبوع دون هدف أو وقف",manual:"شرط الدخول غير محفوظ بصيغة قابلة للتحقق",waiting:"بانتظار أول فحص سعري",missing:"بيانات الفترة غير متاحة؛ ستُعاد المحاولة"},
+  en:{pending:"Entry not triggered through last check",open:"Entry triggered; monitoring exits",target:"Entry triggered; first target reached first",stop:"Entry triggered; stop reached first",ambiguous:"Entry triggered; exit order unresolved",expired:"Expired without entry",unfinished:"Entry triggered; no exit within the week",manual:"Entry condition unavailable for replay",waiting:"Awaiting first price check",missing:"Interval data unavailable; will retry"}
+};
+let trackingBusy = false;
+const tradeRetry = new Map();
+async function refreshTrades() {
+  if (trackingBusy || !currentSession) return;
+  trackingBusy = true;
+  try {
+    for (const item of getHistory()) {
+      if (item.trackingRule?.version !== 1 || item.tradeReplay?.done || Date.now() < (tradeRetry.get(item.ts)||0)) continue;
+      const initial = Math.ceil(item.ts/1000);
+      const end = initial + 7*86400;
+      const from = item.tradeReplay?.next ?? initial;
+      const to = Math.min(end, Math.floor(Date.now()/1000)-60, from+(item.tradeReplay?.span || 86400));
+      if (to <= from) continue;
+      tradeRetry.set(item.ts,Date.now()+15*60000);
+      const response = await fetch("/api/weekly-price?from="+from+"&to="+to,{headers:authHeaders()});
+      const prior = item.tradeReplay?.phase || "pending";
+      const state = response.ok ? tradeStep(item.trackingRule,prior,await response.json()) : "missing";
+      const retry = state==="missing" || (state==="ambiguous" && to-from>60);
+      const next = {status:state,phase:prior,next:from,span:item.tradeReplay?.span || 86400};
+      if (retry && state==="ambiguous") next.span=Math.max(60,Math.floor((to-from)/2));
+      if (!retry) {
+        next.phase=state; next.next=to; next.span=86400;
+        next.done=["target","stop","ambiguous"].includes(state) || to===end;
+        if (to===end && state==="pending") next.status="expired";
+        if (to===end && state==="open") next.status="unfinished";
+      }
+      next.from=from; next.to=to;
+      const rows=getHistory(), current=rows.find(x=>x.ts===item.ts);
+      if (current && JSON.stringify(current.tradeReplay)===JSON.stringify(item.tradeReplay)) {
+        current.tradeReplay=next;
+        localStorage.setItem(HISTORY_KEY,JSON.stringify(rows));
+        renderHistory();
+      }
+      if (!response.ok) break;
+    }
+  } catch (error) { console.warn("Trade replay unavailable",error.message); }
+  finally { trackingBusy=false; }
+}
+setInterval(()=>{if(!document.hidden) refreshTrades();},15*60000);
+document.getElementById("tradeExample").onclick=()=>{
+  const rule={side:"buy",trigger:"at_or_above",entry:100,stop:98,target:104};
+  const entry=tradeStep(rule,"pending",{open:99,low:99,high:101,close:100});
+  const exit=tradeStep(rule,entry,{open:101,low:100,high:105,close:104});
+  document.getElementById("tradeExampleResult").textContent=(currentLang==="ar"?"مثال افتراضي · شراء عند 100، وقف 98 وهدف 104. الفترة الأولى 99–101، التالية 100–105. ":"Simulation · Buy at 100, stop 98, target 104. First range 99–101, next range 100–105. ")+tradeLabels[currentLang][exit];
+};
 function weeklyDay(item) {
   return Number.isFinite(item.ts) ? new Date(item.ts + 7*dayMs).toISOString().slice(0,10) : "";
 }
@@ -2024,6 +2081,13 @@ function renderHistory() {
       detail.textContent = (due ? (ar ? "بانتظار سعر تاريخي متاح" : "Awaiting historical price") : (ar ? "التقييم بعد اكتمال يوم" : "Evaluation after end of")) + " " + day + " UTC";
     }
     row.appendChild(detail);
+    if (/شراء|بيع|buy|sell/i.test(item.decision || "")) {
+      const trade=document.createElement("p"), replay=item.tradeReplay;
+      const label=tradeLabels[currentLang][item.trackingRule ? replay?.status || "waiting" : "manual"];
+      trade.textContent=(ar?"تتبّع الصفقة · ":"Trade replay · ")+label;
+      if (replay?.to) trade.textContent+=" · "+new Date(replay.from*1000).toISOString().slice(0,16)+" — "+new Date(replay.to*1000).toISOString().slice(0,16)+" UTC";
+      row.appendChild(trade);
+    }
     row.querySelector(".del-btn").onclick = () => deleteHistoryItem(item.ts);
     list.appendChild(row);
   });
