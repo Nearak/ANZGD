@@ -792,6 +792,7 @@ footer { text-align: center; margin-top: 30px; font-size: 11.5px; color: var(--t
       </div>
       <div class="pillar-bars" id="pillarBars"></div>
       <div class="no-trade" id="tdNoTrade" style="display:none;"></div>
+      <div id="referenceChecks" class="auto-sub" hidden></div>
     </div>
 
     <!-- Tabs -->
@@ -1682,6 +1683,18 @@ function renderTraderDashboard(r, sources) {
     wrap.appendChild(row);
   });
   const nt = document.getElementById("tdNoTrade");
+  const checks = document.getElementById("referenceChecks");
+  const roles = ar ? {spot:"السعر الحالي", entry:"الدخول", stop:"الوقف", target:"الهدف"} : {spot:"Spot", entry:"Entry", stop:"Stop", target:"Target"};
+  const refs = ar ? {low5:"أدنى متوسط يومي خلال 5 قراءات", high5:"أعلى متوسط يومي خلال 5 قراءات", low20:"أدنى متوسط يومي خلال 20 قراءة", high20:"أعلى متوسط يومي خلال 20 قراءة"} : {low5:"5-reading low", high5:"5-reading high", low20:"20-reading low", high20:"20-reading high"};
+  checks.replaceChildren();
+  checks.hidden = !r.reference_checks?.length;
+  for (const point of r.reference_checks || []) {
+    const line = document.createElement("p");
+    const label = refs[point.nearest.label] || point.nearest.label;
+    line.textContent = ar ? `${roles[point.role]} $${point.price.toFixed(2)} · أقرب مرجع يومي: ${label} عند $${point.nearest.price.toFixed(2)} · الفارق $${point.distance.toFixed(2)}` :
+      `${roles[point.role]} $${point.price.toFixed(2)} · Nearest daily reference: ${label} at $${point.nearest.price.toFixed(2)} · Distance $${point.distance.toFixed(2)}`;
+    checks.append(line);
+  }
   if (r.no_trade_reason) { nt.textContent = "⚠️ " + r.no_trade_reason; nt.style.display = "block"; } else nt.style.display = "none";
 }
 

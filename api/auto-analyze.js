@@ -871,6 +871,27 @@ Use exactly the same JSON keys and structure as the Arabic schema.
 // Build User Message
 // ============================================================
 
+function priceReferences(technical) {
+  const levels = technical?.rangeLevels || {};
+  return Object.entries({SMA20:technical?.sma20, SMA50:technical?.sma50,
+    low5:levels.low5, high5:levels.high5, low20:levels.low20, high20:levels.high20})
+    .filter(([, price]) => Number.isFinite(price) && price > 0)
+    .map(([label, price]) => ({label, price}));
+}
+
+function referenceChecks(result, technical, spot) {
+  const levels = priceReferences(technical);
+  if (!levels.length) return [];
+  const plan = result.trade_plan || {};
+  const points = Object.entries({entry:plan.entry_price, stop:plan.stop_price, target:plan.target_price})
+    .filter(([, price]) => Number.isFinite(price) && price > 0);
+  if (!points.length && Number.isFinite(spot) && spot > 0) points.push(["spot", spot]);
+  return points.map(([role, price]) => {
+    const nearest = levels.reduce((a,b) => Math.abs(a.price-price) <= Math.abs(b.price-price) ? a : b);
+    return {role, price, nearest, distance:Math.abs(nearest.price-price)};
+  });
+}
+
 function buildUserMessage({
   priceInfo,
   cotRows,
@@ -893,6 +914,7 @@ function buildUserMessage({
     });
 
   const payload = {
+    dailyAverageReferences: priceReferences(technical),
     timestamp:
       new Date().toISOString(),
 
@@ -1771,7 +1793,8 @@ export default async function handler(
           parts: [
             {
               text:
-                userMessage + "\nQuote metadata: " + JSON.stringify({treasury:yieldQuote,dxy:dollarQuote}),
+                userMessage + "\nQuote metadata: " + JSON.stringify({treasury:yieldQuote,dxy:dollarQuote}) +
+                  "\nFor each conditional setup explain how the trigger and invalidation relate to dailyAverageReferences. high5/low5 and high20/low20 are extrema of daily averages, not intraday extremes. Proximity alone does not confirm support or resistance.",
             },
           ],
         },
@@ -2235,6 +2258,7 @@ export default async function handler(
     for (const [field, quote] of [["dxy", dollarQuote], ["treasury_10y", yieldQuote]]) {
       if (quote) safeResult.macro_data[field].source_name = [quote.source, quote.date].filter(Boolean).join(" · ");
     }
+    safeResult.reference_checks = referenceChecks(safeResult, technical, safeNumber(priceInfo?.price));
     reservationActive = false;
 
     return res
